@@ -12,24 +12,30 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Knows which run configurations of a project have a live process, and answers from any thread.
  *
- * The public way to ask the platform, `RunContentManager.getAllDescriptors()`, walks the run tool windows and must run
- * on the EDT, which made toolbar updates slow enough to be reported as freezes.
+ * The public way to ask the platform, `RunContentManager.getAllDescriptors()`, reads the run tool windows' content.
+ * Toolbar updates that called it on the EDT were slow enough to be reported as freezes (#571).
  */
 @Service(Service.Level.PROJECT)
 class RunningConfigurationsService {
 
-    private val running = ConcurrentHashMap<ProcessHandler, String>()
+    private val running = ConcurrentHashMap<ProcessHandler, RunnerAndConfigurationSettings>()
 
-    /** Whether a process started from [settings], with any executor, is still running. */
+    /**
+     * Whether a process started from [settings], with any executor, is still running. Settings are compared by
+     * identity, so a configuration renamed while it runs still counts as running.
+     */
     fun isRunning(settings: RunnerAndConfigurationSettings): Boolean =
-        running.any { (handler, id) -> id == settings.uniqueID && !handler.isProcessTerminated }
+        running.any { (handler, started) -> started === settings && !handler.isProcessTerminated }
 
     /** Feeds [RunningConfigurationsService] from the project's execution events. */
     class Listener(private val project: Project) : ExecutionListener {
 
         override fun processStarted(executorId: String, env: ExecutionEnvironment, handler: ProcessHandler) {
             val settings = env.runnerAndConfigurationSettings ?: return
-            project.service<RunningConfigurationsService>().running[handler] = settings.uniqueID
+            val running = project.service<RunningConfigurationsService>().running
+            // termination is not always reported; drop those entries so they don't pile up
+            running.keys.removeIf { it.isProcessTerminated }
+            running[handler] = settings
         }
 
         override fun processTerminated(

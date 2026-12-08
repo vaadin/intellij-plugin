@@ -62,6 +62,14 @@ class DebugUsingHotSwapAgentToolbarActionTest : BasePlatformTestCase() {
         assertEquals(RERUN, updatedText())
     }
 
+    fun testOffersRerunWhenRunningConfigurationIsRenamed() {
+        start(selected)
+
+        selected.name = "Renamed"
+
+        assertEquals(RERUN, updatedText())
+    }
+
     fun testOffersDebugAgainWhenTerminationIsReported() {
         val handler = start(selected)
 
