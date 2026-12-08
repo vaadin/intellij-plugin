@@ -1,6 +1,9 @@
 package com.vaadin.plugin.copilot.service
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runWriteActionAndWait
+import com.intellij.openapi.command.CommandEvent
+import com.intellij.openapi.command.CommandListener
 import com.intellij.openapi.command.CommandProcessor
 import com.intellij.openapi.command.UndoConfirmationPolicy
 import com.intellij.openapi.editor.Document
@@ -162,6 +165,34 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
         assertNull(undoManager.peekUndoBatch(vfsFile))
         assertFalse(callUndoHandler(vfsFile.path))
         assertEquals("Original Content", contentOf(vfsFile))
+    }
+
+    /**
+     * The platform shows dialogs while undoing, e.g. when another file touched by the same command changed since. A
+     * dialog cannot be shown inside a write action, so the undo and redo commands must start outside one.
+     */
+    fun testUndoAndRedoRunOutsideWriteAction() {
+        val vfsFile = createFile("Original Content")
+        callFileWriteHandler(vfsFile.path, "Some changes")
+
+        val writeAccessAtCommandStart = mutableListOf<Boolean>()
+        project.messageBus
+            .connect(testRootDisposable)
+            .subscribe(
+                CommandListener.TOPIC,
+                object : CommandListener {
+                    override fun commandStarted(event: CommandEvent) {
+                        writeAccessAtCommandStart.add(ApplicationManager.getApplication().isWriteAccessAllowed)
+                    }
+                },
+            )
+
+        callUndoHandler(vfsFile.path)
+        assertEquals("Original Content", contentOf(vfsFile))
+        callRedoHandler(vfsFile.path)
+        assertEquals("Some changes", contentOf(vfsFile))
+
+        assertEquals(listOf(false, false), writeAccessAtCommandStart)
     }
 
     private fun findFile(): VirtualFile? {

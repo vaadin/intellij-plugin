@@ -57,15 +57,15 @@ open class UndoHandler(project: Project, data: Map<String, Any>) : AbstractHandl
                 getEditorWrapper(vfsFile).use { wrapper ->
                     val undoManager = UndoManager.getInstance(project)
                     val editor = wrapper.getFileEditor()
-                    WriteAction.run<Throwable> {
-                        val commandCount = runManagerActions(undoManager, editor, batch)
-                        if (commandCount > 0) {
-                            commitAndFlush(vfsFile.findDocument())
-                            actionsPerformed(vfsFile, commandCount)
-                        } else {
-                            LOG.info("$vfsFile is no longer in the IDE undo history")
-                            actionsUnavailable(vfsFile)
-                        }
+                    // No write action: undo takes its own and may show a dialog,
+                    // which is not allowed inside one.
+                    val commandCount = runManagerActions(undoManager, editor, batch)
+                    if (commandCount > 0) {
+                        commitAndFlush(vfsFile.findDocument())
+                        actionsPerformed(vfsFile, commandCount)
+                    } else {
+                        LOG.info("$vfsFile is no longer in the IDE undo history")
+                        actionsUnavailable(vfsFile)
                     }
                 }
             }
