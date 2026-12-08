@@ -27,7 +27,10 @@ class CopilotUndoManager(val project: Project) {
      */
     class Batch(val nanoTime: Long) {
 
-        /** How many commands this batch reverted, replayed as-is when it is redone. */
+        /**
+         * How many commands of this batch are currently reverted in the IDE: the ones a redo replays. It is above zero
+         * on the undo stack too while an undo of the batch was stopped partway.
+         */
         var commandCount: Int = 0
     }
 
@@ -45,13 +48,31 @@ class CopilotUndoManager(val project: Project) {
 
     fun peekRedoBatch(file: VirtualFile): Batch? = peek(file, redoStack)
 
-    /** Records that the pending undo batch reverted [commandCount] commands. */
+    /** Records that the pending undo batch reverted its last [commandCount] commands. */
     fun undoPerformed(file: VirtualFile, commandCount: Int) {
-        move(file, undoStack, redoStack)?.commandCount = commandCount
+        peekUndoBatch(file)?.let { it.commandCount += commandCount }
+        move(file, undoStack, redoStack)
+    }
+
+    /**
+     * Records that the pending undo batch reverted [commandCount] commands but is not fully reverted yet. The next undo
+     * continues from there. Batches already on the redo stack now sit below commands that are not theirs in the IDE
+     * redo stack, so they are dropped.
+     */
+    fun undoStopped(file: VirtualFile, commandCount: Int) {
+        if (commandCount > 0) {
+            peekUndoBatch(file)?.let { it.commandCount += commandCount }
+            redoStack.remove(file.path)
+        }
     }
 
     fun redoPerformed(file: VirtualFile) {
-        move(file, redoStack, undoStack)
+        move(file, redoStack, undoStack)?.commandCount = 0
+    }
+
+    /** Records that the pending redo batch replayed [commandCount] commands but is not fully replayed yet. */
+    fun redoStopped(file: VirtualFile, commandCount: Int) {
+        peekRedoBatch(file)?.let { it.commandCount -= commandCount }
     }
 
     /**

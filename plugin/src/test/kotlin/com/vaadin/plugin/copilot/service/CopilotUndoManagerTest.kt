@@ -197,28 +197,47 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
         assertEquals(listOf(false, false), writeAccessAtCommandStart)
     }
 
-    /** Declining the dialog the platform asks before undoing leaves the file and the Copilot history as they were. */
-    fun testDeclinedUndoConfirmationIsAskedOnceAndChangesNothing() {
+    /**
+     * Declining the dialog the platform asks before a command stops the undo or redo there, asking once. Commands
+     * already reverted or replayed stay so, and the next undo or redo of the same batch continues from there.
+     */
+    fun testDeclinedConfirmationStopsPartwayAndTheNextCallContinues() {
         val vfsFile = createFile("Original Content")
         callFileWriteHandler(vfsFile.path, "Some changes")
         runCommand(vfsFile, "Some changes, confirmed", "Confirmed Change", UndoConfirmationPolicy.REQUEST_CONFIRMATION)
+        runCommand(vfsFile, "Some changes, confirmed, typed", "Typing")
 
+        assertEquals(1, callWithDialogAnswer(Messages.CANCEL) { callUndoHandler(vfsFile.path) })
+        assertEquals("Some changes, confirmed", contentOf(vfsFile))
+        assertNotNull(undoManager.peekUndoBatch(vfsFile))
+        assertNull(undoManager.peekRedoBatch(vfsFile))
+
+        callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
+        assertEquals("Original Content", contentOf(vfsFile))
+
+        assertEquals(1, callWithDialogAnswer(Messages.CANCEL) { callRedoHandler(vfsFile.path) })
+        assertEquals("Some changes", contentOf(vfsFile))
+        assertNotNull(undoManager.peekRedoBatch(vfsFile))
+
+        callWithDialogAnswer(Messages.OK) { callRedoHandler(vfsFile.path) }
+        assertEquals("Some changes, confirmed, typed", contentOf(vfsFile))
+        assertNull(undoManager.peekRedoBatch(vfsFile))
+    }
+
+    /** Answers every platform dialog shown during [call] with [answer], and returns how many were shown. */
+    private fun callWithDialogAnswer(answer: Int, call: () -> Unit): Int {
         var dialogCount = 0
         val previousDialog =
             TestDialogManager.setTestDialog {
                 dialogCount++
-                Messages.CANCEL
+                answer
             }
         try {
-            callUndoHandler(vfsFile.path)
+            call()
         } finally {
             TestDialogManager.setTestDialog(previousDialog)
         }
-
-        assertEquals(1, dialogCount)
-        assertEquals("Some changes, confirmed", contentOf(vfsFile))
-        assertNotNull(undoManager.peekUndoBatch(vfsFile))
-        assertNull(undoManager.peekRedoBatch(vfsFile))
+        return dialogCount
     }
 
     private fun findFile(): VirtualFile? {
