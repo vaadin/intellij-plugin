@@ -12,7 +12,9 @@ import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.ChannelHandlerContext
 import io.netty.handler.codec.http.*
+import java.io.IOException
 import java.nio.charset.Charset
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import org.jetbrains.ide.RestService
 import org.jetbrains.io.response
@@ -40,12 +42,12 @@ class CopilotRestService : RestService() {
 
         val projectBasePath = Path.of(copilotRequest.projectBasePath).toRealPath()
         val project =
-            ProjectManager.getInstance().openProjects.find {
-                Path.of(it.basePath!!).toRealPath().equals(projectBasePath)
-            }
+            findProjectForPath(projectBasePath, ProjectManager.getInstance().openProjects.asList()) { it.basePath }
 
         if (project == null) {
-            LOG.error(
+            // Not a plugin failure: the application is running from a directory that is not open in
+            // this IDE.
+            LOG.warn(
                 "Requested project location $projectBasePath does not match any of opened projects: " +
                     ProjectManager.getInstance().openProjects.mapNotNull { it.basePath }.joinToString { it })
             sendStatus(HttpResponseStatus.BAD_REQUEST, false, context.channel())
@@ -66,5 +68,39 @@ class CopilotRestService : RestService() {
 
     override fun isMethodSupported(method: HttpMethod): Boolean {
         return method === HttpMethod.POST
+    }
+
+    companion object {
+        /**
+         * Finds the project that contains [requestedPath].
+         *
+         * A project whose base path equals [requestedPath] wins. Otherwise the project with the deepest base path that
+         * is an ancestor of [requestedPath] is returned. This covers a submodule of an opened project that has its own
+         * `.idea` directory, from which Copilot reports the submodule directory as the project location.
+         *
+         * @param requestedPath the real path of the requested project location
+         * @param projects the candidate projects
+         * @param basePathOf returns the base path of a project, or `null` if it has none
+         * @return the matching project, or `null` if no project contains [requestedPath]
+         */
+        internal fun <T> findProjectForPath(
+            requestedPath: Path,
+            projects: Iterable<T>,
+            basePathOf: (T) -> String?
+        ): T? =
+            projects
+                .mapNotNull { project -> realPathOrNull(basePathOf(project))?.let { project to it } }
+                .filter { (_, basePath) -> requestedPath.startsWith(basePath) }
+                .maxByOrNull { (_, basePath) -> basePath.nameCount }
+                ?.first
+
+        private fun realPathOrNull(path: String?): Path? =
+            try {
+                path?.let { Path.of(it).toRealPath() }
+            } catch (_: IOException) {
+                null
+            } catch (_: InvalidPathException) {
+                null
+            }
     }
 }
