@@ -58,9 +58,9 @@ open class UndoHandler(project: Project, data: Map<String, Any>) : AbstractHandl
         for (vfsFile in vfsFiles) {
             val batch = getBatch(vfsFile) ?: continue
 
-            // The EDT work is only queued, so this reports that a batch exists, not that the user
-            // confirmed the
-            // platform's dialog. Waiting for that would block the request on a modal dialog.
+            // The EDT work is only queued, so this reports that a batch exists,
+            // not that the user confirmed the platform's dialog.
+            // Waiting for that would block the request on a modal dialog.
             performed = true
 
             runInEdt {

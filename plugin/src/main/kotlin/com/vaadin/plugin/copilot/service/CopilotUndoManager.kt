@@ -39,9 +39,8 @@ class CopilotUndoManager(val project: Project) {
     private val redoStack: MutableMap<String, Stack<Batch>> = mutableMapOf()
 
     fun fileWritten(file: VirtualFile, nanoTime: Long) {
-        // a new write pushes new commands onto the IDE undo stack, which drops its redo history,
-        // including the
-        // commands of a partly undone batch
+        // a new write pushes new commands onto the IDE undo stack, which drops its redo
+        // history, including the commands of a partly undone batch
         peekUndoBatch(file)?.commandCount = 0
         undoStack.getOrPut(file.path) { Stack() }.push(Batch(nanoTime))
         redoStack.remove(file.path)
