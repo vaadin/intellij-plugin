@@ -3,8 +3,13 @@ package com.vaadin.plugin.copilot.service
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.google.gson.Gson
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.roots.ModuleRootManager
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.vaadin.plugin.copilot.CommandRequest
 import com.vaadin.plugin.copilot.CopilotPluginUtil
 import com.vaadin.plugin.copilot.RestUtil
@@ -16,6 +21,7 @@ import java.io.IOException
 import java.nio.charset.Charset
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import org.jetbrains.ide.RestService
 import org.jetbrains.io.response
 
@@ -42,16 +48,16 @@ class CopilotRestService : RestService() {
 
         val projectBasePath = realPathOrNull(copilotRequest.projectBasePath)
         val project =
-            projectBasePath?.let { path ->
-                findProjectForPath(path, ProjectManager.getInstance().openProjects.asList()) { it.basePath }
-            }
+            projectBasePath?.let { findProjectForPath(it, ProjectManager.getInstance().openProjects.asList()) }
 
         if (project == null) {
             // Not a plugin failure: the application is running from a directory that is not open in
-            // this IDE.
-            LOG.warn(
-                "Requested project location ${copilotRequest.projectBasePath} does not match any of opened projects: " +
-                    ProjectManager.getInstance().openProjects.mapNotNull { it.basePath }.joinToString { it })
+            // this IDE. Copilot keeps sending requests, so warn once per location.
+            if (unmatchedLocations.add(copilotRequest.projectBasePath)) {
+                LOG.warn(
+                    "Requested project location ${copilotRequest.projectBasePath} does not match any of opened projects: " +
+                        ProjectManager.getInstance().openProjects.mapNotNull { it.basePath }.joinToString { it })
+            }
             sendStatus(HttpResponseStatus.BAD_REQUEST, false, context.channel())
             return null
         }
@@ -73,28 +79,35 @@ class CopilotRestService : RestService() {
     }
 
     companion object {
+        private val unmatchedLocations: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
         /**
-         * Finds the project that contains [requestedPath].
+         * Finds the opened project that [requestedPath] belongs to.
          *
-         * A project whose base path equals [requestedPath] wins. Otherwise the project with the deepest base path that
-         * is an ancestor of [requestedPath] is returned. This covers a submodule of an opened project that has its own
-         * `.idea` directory, from which Copilot reports the submodule directory as the project location.
+         * A project whose base path equals [requestedPath] wins. Otherwise a project with a module whose content root
+         * equals [requestedPath] is returned. This covers a submodule of an opened project that has its own `.idea`
+         * directory, from which Copilot reports the submodule directory as the project location. A directory that only
+         * lies under a project's base path, without being one of its modules, does not match.
          *
          * @param requestedPath the real path of the requested project location
          * @param projects the candidate projects
-         * @param basePathOf returns the base path of a project, or `null` if it has none
-         * @return the matching project, or `null` if no project contains [requestedPath]
+         * @return the matching project, or `null` if [requestedPath] is not a project or module location
          */
-        internal fun <T> findProjectForPath(
-            requestedPath: Path,
-            projects: Iterable<T>,
-            basePathOf: (T) -> String?
-        ): T? =
-            projects
-                .mapNotNull { project -> realPathOrNull(basePathOf(project))?.let { project to it } }
-                .filter { (_, basePath) -> requestedPath.startsWith(basePath) }
-                .maxByOrNull { (_, basePath) -> basePath.nameCount }
-                ?.first
+        internal fun findProjectForPath(requestedPath: Path, projects: Iterable<Project>): Project? {
+            val openProjects = projects.filterNot { it.isDisposed }
+            return openProjects.firstOrNull { realPathOrNull(it.basePath) == requestedPath }
+                ?: openProjects.firstOrNull { hasModuleAt(it, requestedPath) }
+        }
+
+        private fun hasModuleAt(project: Project, path: Path): Boolean =
+            ReadAction.compute<Boolean, RuntimeException> {
+                !project.isDisposed &&
+                    ModuleManager.getInstance(project).modules.any { module ->
+                        ModuleRootManager.getInstance(module).contentRootUrls.any {
+                            realPathOrNull(VfsUtilCore.urlToPath(it)) == path
+                        }
+                    }
+            }
 
         private fun realPathOrNull(path: String?): Path? =
             try {
