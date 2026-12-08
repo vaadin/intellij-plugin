@@ -38,6 +38,7 @@ class CopilotRestServiceTest {
 
         assertEquals(nested, find(requested, root, nested))
         assertEquals(nested, find(requested, nested, root))
+        assertEquals(nested, find(Path.of(nested), root, nested))
     }
 
     @Test
@@ -53,6 +54,6 @@ class CopilotRestServiceTest {
         val root = Files.createDirectories(tempDir.resolve("root")).toString()
         val missing = tempDir.resolve("missing").toString()
 
-        assertEquals(root, find(Path.of(root), null, missing, root))
+        assertEquals(root, find(Path.of(root), null, missing, "bad\u0000path", root))
     }
 }

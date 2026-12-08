@@ -40,15 +40,17 @@ class CopilotRestService : RestService() {
             return null
         }
 
-        val projectBasePath = Path.of(copilotRequest.projectBasePath).toRealPath()
+        val projectBasePath = realPathOrNull(copilotRequest.projectBasePath)
         val project =
-            findProjectForPath(projectBasePath, ProjectManager.getInstance().openProjects.asList()) { it.basePath }
+            projectBasePath?.let { path ->
+                findProjectForPath(path, ProjectManager.getInstance().openProjects.asList()) { it.basePath }
+            }
 
         if (project == null) {
             // Not a plugin failure: the application is running from a directory that is not open in
             // this IDE.
             LOG.warn(
-                "Requested project location $projectBasePath does not match any of opened projects: " +
+                "Requested project location ${copilotRequest.projectBasePath} does not match any of opened projects: " +
                     ProjectManager.getInstance().openProjects.mapNotNull { it.basePath }.joinToString { it })
             sendStatus(HttpResponseStatus.BAD_REQUEST, false, context.channel())
             return null
