@@ -159,6 +159,16 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
 
         callUndoHandler(vfsFile.path)
         assertEquals("Original Content", contentOf(vfsFile))
+
+        // undoing a redone batch again must not count its commands twice, or the next redo reaches
+        // into the next one
+        callRedoHandler(vfsFile.path)
+        callUndoHandler(vfsFile.path)
+        callRedoHandler(vfsFile.path)
+        assertEquals("Change one", contentOf(vfsFile))
+
+        callRedoHandler(vfsFile.path)
+        assertEquals("Change two", contentOf(vfsFile))
     }
 
     fun testUndoOfAFileCopilotNeverWroteDoesNothing() {
@@ -206,10 +216,16 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
         callFileWriteHandler(vfsFile.path, "Some changes")
         runCommand(vfsFile, "Some changes, confirmed", "Confirmed Change", UndoConfirmationPolicy.REQUEST_CONFIRMATION)
         runCommand(vfsFile, "Some changes, confirmed, typed", "Typing")
+        Thread.sleep(1500)
+        callFileWriteHandler(vfsFile.path, "Later changes")
+        callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
+        assertNotNull(undoManager.peekRedoBatch(vfsFile))
 
         assertEquals(1, callWithDialogAnswer(Messages.CANCEL) { callUndoHandler(vfsFile.path) })
         assertEquals("Some changes, confirmed", contentOf(vfsFile))
         assertNotNull(undoManager.peekUndoBatch(vfsFile))
+        // the IDE redo stack now starts with a command of the partly undone batch, not with the
+        // later write
         assertNull(undoManager.peekRedoBatch(vfsFile))
 
         callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
@@ -222,6 +238,47 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
         callWithDialogAnswer(Messages.OK) { callRedoHandler(vfsFile.path) }
         assertEquals("Some changes, confirmed, typed", contentOf(vfsFile))
         assertNull(undoManager.peekRedoBatch(vfsFile))
+
+        callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
+        assertEquals("Original Content", contentOf(vfsFile))
+    }
+
+    /** Declining before any command is reverted changes nothing, including the redo history of a later write. */
+    fun testUndoDeclinedAtTheFirstCommandKeepsTheHistory() {
+        val vfsFile = createFile("Original Content")
+        callFileWriteHandler(vfsFile.path, "Some changes")
+        runCommand(vfsFile, "Some changes, confirmed", "Confirmed Change", UndoConfirmationPolicy.REQUEST_CONFIRMATION)
+        Thread.sleep(1500)
+        callFileWriteHandler(vfsFile.path, "Later changes")
+        callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
+
+        assertEquals(1, callWithDialogAnswer(Messages.CANCEL) { callUndoHandler(vfsFile.path) })
+        assertEquals("Some changes, confirmed", contentOf(vfsFile))
+        assertNotNull(undoManager.peekUndoBatch(vfsFile))
+
+        callWithDialogAnswer(Messages.OK) { callRedoHandler(vfsFile.path) }
+        assertEquals("Later changes", contentOf(vfsFile))
+    }
+
+    /**
+     * A write made after a partly undone batch drops the reverted commands from the IDE redo history, so a later redo
+     * of that batch replays only what its next undo reverts.
+     */
+    fun testWriteAfterAPartialUndoResetsItsCount() {
+        val vfsFile = createFile("Original Content")
+        callFileWriteHandler(vfsFile.path, "Some changes")
+        runCommand(vfsFile, "Some changes, confirmed", "Confirmed Change", UndoConfirmationPolicy.REQUEST_CONFIRMATION)
+        runCommand(vfsFile, "Some changes, confirmed, typed", "Typing")
+        callWithDialogAnswer(Messages.CANCEL) { callUndoHandler(vfsFile.path) }
+        Thread.sleep(1500)
+        callFileWriteHandler(vfsFile.path, "Later changes")
+
+        callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
+        callWithDialogAnswer(Messages.OK) { callUndoHandler(vfsFile.path) }
+        assertEquals("Original Content", contentOf(vfsFile))
+
+        callWithDialogAnswer(Messages.OK) { callRedoHandler(vfsFile.path) }
+        assertEquals("Some changes, confirmed", contentOf(vfsFile))
     }
 
     /** Answers every platform dialog shown during [call] with [answer], and returns how many were shown. */
