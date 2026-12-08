@@ -1,5 +1,6 @@
 package com.vaadin.plugin.copilot.service
 
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.HeavyPlatformTestCase
 import com.intellij.testFramework.PsiTestUtil
@@ -12,6 +13,7 @@ import io.netty.handler.codec.http.HttpMethod
 import io.netty.handler.codec.http.HttpResponseStatus
 import io.netty.handler.codec.http.HttpVersion
 import io.netty.handler.codec.http.QueryStringDecoder
+import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -35,6 +37,22 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
         PsiTestUtil.addContentRoot(module, LocalFileSystem.getInstance().refreshAndFindFileByNioFile(moduleDir)!!)
 
         assertSame(project, find(moduleDir))
+        assertEquals(HttpResponseStatus.OK, execute(moduleDir.toString()))
+    }
+
+    fun testProjectOpenedAtModuleLocationWinsOverParentProject() {
+        val moduleDir = Files.createDirectories(basePath.resolve("web-module"))
+        PsiTestUtil.addContentRoot(module, LocalFileSystem.getInstance().refreshAndFindFileByNioFile(moduleDir)!!)
+        val moduleProject = projectStub(moduleDir.toString())
+
+        assertSame(moduleProject, find(moduleDir, project, moduleProject))
+        assertSame(moduleProject, find(moduleDir, moduleProject, project))
+    }
+
+    fun testProjectsWithoutUsableBasePathAreSkipped() {
+        val projects = arrayOf(projectStub(null), projectStub(basePath.resolve("missing").toString()), project)
+
+        assertSame(project, find(basePath, *projects))
     }
 
     fun testDirectoryUnderProjectThatIsNotAModuleDoesNotMatch() {
@@ -54,7 +72,18 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
         }
     }
 
-    private fun find(path: Path) = CopilotRestService.findProjectForPath(path.toRealPath(), listOf(project))
+    private fun find(path: Path, vararg projects: Project = arrayOf(project)) =
+        CopilotRestService.findProjectForPath(path.toRealPath(), projects.asList())
+
+    /** An open project that has only a base path, for the cases a second real project is not needed for. */
+    private fun projectStub(basePath: String?): Project =
+        Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Project::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getBasePath" -> basePath
+                "isDisposed" -> false
+                else -> throw UnsupportedOperationException(method.name)
+            }
+        } as Project
 
     private fun execute(projectBasePath: String): HttpResponseStatus {
         val json = """{"command":"heartbeat","projectBasePath":${quote(projectBasePath)},"data":{}}"""

@@ -5,11 +5,10 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.google.gson.Gson
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
-import com.intellij.openapi.roots.ModuleRootManager
-import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.vaadin.plugin.copilot.CommandRequest
 import com.vaadin.plugin.copilot.CopilotPluginUtil
 import com.vaadin.plugin.copilot.RestUtil
@@ -52,8 +51,8 @@ class CopilotRestService : RestService() {
 
         if (project == null) {
             // Not a plugin failure: the application is running from a directory that is not open in
-            // this IDE. Copilot keeps sending requests, so warn once per location.
-            if (unmatchedLocations.add(copilotRequest.projectBasePath)) {
+            // this IDE. Copilot keeps sending requests, so warn once per location until it matches.
+            if (unmatchedLocations.add(projectBasePath?.toString() ?: copilotRequest.projectBasePath)) {
                 LOG.warn(
                     "Requested project location ${copilotRequest.projectBasePath} does not match any of opened projects: " +
                         ProjectManager.getInstance().openProjects.mapNotNull { it.basePath }.joinToString { it })
@@ -61,6 +60,7 @@ class CopilotRestService : RestService() {
             sendStatus(HttpResponseStatus.BAD_REQUEST, false, context.channel())
             return null
         }
+        unmatchedLocations.remove(projectBasePath.toString())
 
         val handlerResponse =
             CopilotPluginUtil.createCommandHandler(copilotRequest.command, project, copilotRequest.data).run()
@@ -99,15 +99,12 @@ class CopilotRestService : RestService() {
                 ?: openProjects.firstOrNull { hasModuleAt(it, requestedPath) }
         }
 
-        private fun hasModuleAt(project: Project, path: Path): Boolean =
-            ReadAction.compute<Boolean, RuntimeException> {
-                !project.isDisposed &&
-                    ModuleManager.getInstance(project).modules.any { module ->
-                        ModuleRootManager.getInstance(module).contentRootUrls.any {
-                            realPathOrNull(VfsUtilCore.urlToPath(it)) == path
-                        }
-                    }
+        private fun hasModuleAt(project: Project, path: Path): Boolean {
+            val dir = LocalFileSystem.getInstance().findFileByNioFile(path) ?: return false
+            return ReadAction.compute<Boolean, RuntimeException> {
+                !project.isDisposed && ProjectFileIndex.getInstance(project).getContentRootForFile(dir) == dir
             }
+        }
 
         private fun realPathOrNull(path: String?): Path? =
             try {
