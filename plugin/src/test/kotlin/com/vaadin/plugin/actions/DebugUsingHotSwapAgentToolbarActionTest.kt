@@ -8,20 +8,26 @@ import com.intellij.execution.RunnerAndConfigurationSettings
 import com.intellij.execution.application.ApplicationConfigurationType
 import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.configurations.RunnerSettings
+import com.intellij.execution.jar.JarApplicationConfigurationType
 import com.intellij.execution.process.NopProcessHandler
+import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ProgramRunner
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.vaadin.plugin.hotswapagent.HotswapAgentExecutor
+import java.util.concurrent.Callable
 
 class DebugUsingHotSwapAgentToolbarActionTest : BasePlatformTestCase() {
 
     private val action = DebugUsingHotSwapAgentToolbarAction()
 
     private lateinit var selected: RunnerAndConfigurationSettings
+
+    private val started = mutableListOf<Pair<RunnerAndConfigurationSettings, ProcessHandler>>()
 
     override fun setUp() {
         super.setUp()
@@ -31,8 +37,13 @@ class DebugUsingHotSwapAgentToolbarActionTest : BasePlatformTestCase() {
         runManager.selectedConfiguration = selected
     }
 
+    /** The light project, and so its running-configurations service, is shared with the next test. */
     override fun tearDown() {
         try {
+            started.forEach { (settings, handler) ->
+                handler.destroyProcess()
+                terminate(settings, handler)
+            }
             RunManager.getInstance(project).removeConfiguration(selected)
         } finally {
             super.tearDown()
@@ -43,32 +54,58 @@ class DebugUsingHotSwapAgentToolbarActionTest : BasePlatformTestCase() {
         assertEquals(ActionUpdateThread.BGT, action.actionUpdateThread)
     }
 
-    fun testOffersRerunOnlyWhileSelectedConfigurationRuns() {
-        assertEquals("Debug using HotSwapAgent", updatedText())
+    fun testOffersRerunWhileSelectedConfigurationRuns() {
+        assertEquals(DEBUG, updatedText())
 
-        val handler = NopProcessHandler()
-        publisher().processStarted(HotswapAgentExecutor.ID, environment(selected), handler)
-        assertEquals("Rerun using HotSwapAgent", updatedText())
+        start(selected)
+
+        assertEquals(RERUN, updatedText())
+    }
+
+    fun testOffersDebugAgainWhenTerminationIsReported() {
+        val handler = start(selected)
+
+        terminate(selected, handler)
+
+        assertEquals(DEBUG, updatedText())
+    }
+
+    fun testOffersDebugAgainWhenProcessEndsUnreported() {
+        val handler = start(selected)
 
         handler.destroyProcess()
-        publisher().processTerminated(HotswapAgentExecutor.ID, environment(selected), handler, 0)
-        assertEquals("Debug using HotSwapAgent", updatedText())
+
+        assertEquals(DEBUG, updatedText())
     }
 
-    fun testIgnoresOtherRunningConfiguration() {
-        val other =
-            RunManager.getInstance(project).createConfiguration("Other", ApplicationConfigurationType::class.java)
-        publisher().processStarted(HotswapAgentExecutor.ID, environment(other), NopProcessHandler())
+    fun testIgnoresOtherConfigurationWithSameName() {
+        start(RunManager.getInstance(project).createConfiguration("App", JarApplicationConfigurationType::class.java))
 
-        assertEquals("Debug using HotSwapAgent", updatedText())
+        assertEquals(DEBUG, updatedText())
     }
 
-    private fun updatedText(): String? {
-        val event = TestActionEvent.createTestEvent(action, SimpleDataContext.getProjectContext(project))
-        action.update(event)
-        assertTrue(event.presentation.isEnabledAndVisible)
-        return event.presentation.text
+    private fun start(settings: RunnerAndConfigurationSettings): ProcessHandler {
+        val handler = NopProcessHandler().apply { startNotify() }
+        started += settings to handler
+        publisher().processStarted(HotswapAgentExecutor.ID, environment(settings), handler)
+        return handler
     }
+
+    private fun terminate(settings: RunnerAndConfigurationSettings, handler: ProcessHandler) {
+        publisher().processTerminated(HotswapAgentExecutor.ID, environment(settings), handler, 0)
+    }
+
+    /** Updates the action on a pooled thread, as the platform does for a BGT action. */
+    private fun updatedText(): String? =
+        ApplicationManager.getApplication()
+            .executeOnPooledThread(
+                Callable {
+                    val event = TestActionEvent.createTestEvent(action, SimpleDataContext.getProjectContext(project))
+                    action.update(event)
+                    assertTrue(event.presentation.isEnabledAndVisible)
+                    event.presentation.text
+                })
+            .get()
 
     private fun publisher(): ExecutionListener = project.messageBus.syncPublisher(ExecutionManager.EXECUTION_TOPIC)
 
@@ -83,5 +120,10 @@ class DebugUsingHotSwapAgentToolbarActionTest : BasePlatformTestCase() {
         override fun canRun(executorId: String, profile: RunProfile): Boolean = false
 
         override fun execute(environment: ExecutionEnvironment) = Unit
+    }
+
+    private companion object {
+        const val DEBUG = "Debug using HotSwapAgent"
+        const val RERUN = "Rerun using HotSwapAgent"
     }
 }
