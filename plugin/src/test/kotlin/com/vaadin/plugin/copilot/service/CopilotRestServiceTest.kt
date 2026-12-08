@@ -40,6 +40,20 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
         assertEquals(HttpResponseStatus.OK, execute(moduleDir.toString()))
     }
 
+    fun testModuleRegisteredThroughSymlinkMatches() {
+        val realModule = Files.createDirectories(basePath.resolve("real-module"))
+        val link =
+            try {
+                Files.createSymbolicLink(basePath.resolve("linked-module"), realModule)
+            } catch (e: Exception) {
+                // e.g. Windows without the privilege to create symlinks
+                return
+            }
+        PsiTestUtil.addContentRoot(module, LocalFileSystem.getInstance().refreshAndFindFileByNioFile(link)!!)
+
+        assertSame(project, find(link))
+    }
+
     fun testProjectOpenedAtModuleLocationWinsOverParentProject() {
         val moduleDir = Files.createDirectories(basePath.resolve("web-module"))
         PsiTestUtil.addContentRoot(module, LocalFileSystem.getInstance().refreshAndFindFileByNioFile(moduleDir)!!)

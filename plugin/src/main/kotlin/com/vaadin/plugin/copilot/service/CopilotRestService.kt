@@ -5,10 +5,10 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.google.gson.Gson
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
-import com.intellij.openapi.roots.ProjectFileIndex
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.roots.ModuleRootManager
 import com.vaadin.plugin.copilot.CommandRequest
 import com.vaadin.plugin.copilot.CopilotPluginUtil
 import com.vaadin.plugin.copilot.RestUtil
@@ -100,10 +100,16 @@ class CopilotRestService : RestService() {
         }
 
         private fun hasModuleAt(project: Project, path: Path): Boolean {
-            val dir = LocalFileSystem.getInstance().findFileByNioFile(path) ?: return false
-            return ReadAction.compute<Boolean, RuntimeException> {
-                !project.isDisposed && ProjectFileIndex.getInstance(project).getContentRootForFile(dir) == dir
-            }
+            // Compared as real paths, because a content root may be registered through a symlink.
+            val contentRoots =
+                ReadAction.compute<List<String>, RuntimeException> {
+                    if (project.isDisposed) emptyList()
+                    else
+                        ModuleManager.getInstance(project).modules.flatMap { module ->
+                            ModuleRootManager.getInstance(module).contentRoots.map { it.path }
+                        }
+                }
+            return contentRoots.any { realPathOrNull(it) == path }
         }
 
         private fun realPathOrNull(path: String?): Path? =
