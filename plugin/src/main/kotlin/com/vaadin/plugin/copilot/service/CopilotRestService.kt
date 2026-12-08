@@ -5,10 +5,9 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.google.gson.Gson
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
-import com.intellij.openapi.roots.ModuleRootManager
+import com.intellij.openapi.roots.ProjectRootManager
 import com.vaadin.plugin.copilot.CommandRequest
 import com.vaadin.plugin.copilot.CopilotPluginUtil
 import com.vaadin.plugin.copilot.RestUtil
@@ -104,10 +103,7 @@ class CopilotRestService : RestService() {
             val contentRoots =
                 ReadAction.compute<List<String>, RuntimeException> {
                     if (project.isDisposed) emptyList()
-                    else
-                        ModuleManager.getInstance(project).modules.flatMap { module ->
-                            ModuleRootManager.getInstance(module).contentRoots.map { it.path }
-                        }
+                    else ProjectRootManager.getInstance(project).contentRoots.map { it.path }
                 }
             return contentRoots.any { realPathOrNull(it) == path }
         }
