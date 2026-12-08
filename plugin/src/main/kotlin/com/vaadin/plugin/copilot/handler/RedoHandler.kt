@@ -12,11 +12,23 @@ class RedoHandler(project: Project, data: Map<String, Any>) : UndoHandler(projec
         return getCopilotUndoManager().peekRedoBatch(vfsFile)
     }
 
-    /** Replays exactly the commands the matching undo reverted. */
+    override fun isAvailable(undoManager: UndoManager, editor: FileEditor, batch: Batch): Boolean {
+        return undoManager.isRedoAvailable(editor)
+    }
+
+    /**
+     * Replays exactly the commands the matching undo reverted. Stops early when a command is not replayed, e.g. because
+     * the user declined the platform's confirmation dialog.
+     */
     override fun runManagerActions(undoManager: UndoManager, editor: FileEditor, batch: Batch): Int {
         var commandCount = 0
-        while (commandCount < batch.commandCount && undoManager.isRedoAvailable(editor)) {
+        while (commandCount < batch.commandCount && isAvailable(undoManager, editor, batch)) {
+            val nextNanoTime = undoManager.getNextRedoNanoTime(editor)
             undoManager.redo(editor)
+            if (undoManager.isRedoAvailable(editor) && undoManager.getNextRedoNanoTime(editor) == nextNanoTime) {
+                LOG.info("Redo of ${editor.file} was not performed")
+                break
+            }
             commandCount++
         }
         return commandCount

@@ -10,6 +10,8 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.findDocument
@@ -195,6 +197,30 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
         assertEquals(listOf(false, false), writeAccessAtCommandStart)
     }
 
+    /** Declining the dialog the platform asks before undoing leaves the file and the Copilot history as they were. */
+    fun testDeclinedUndoConfirmationIsAskedOnceAndChangesNothing() {
+        val vfsFile = createFile("Original Content")
+        callFileWriteHandler(vfsFile.path, "Some changes")
+        runCommand(vfsFile, "Some changes, confirmed", "Confirmed Change", UndoConfirmationPolicy.REQUEST_CONFIRMATION)
+
+        var dialogCount = 0
+        val previousDialog =
+            TestDialogManager.setTestDialog {
+                dialogCount++
+                Messages.CANCEL
+            }
+        try {
+            callUndoHandler(vfsFile.path)
+        } finally {
+            TestDialogManager.setTestDialog(previousDialog)
+        }
+
+        assertEquals(1, dialogCount)
+        assertEquals("Some changes, confirmed", contentOf(vfsFile))
+        assertNotNull(undoManager.peekUndoBatch(vfsFile))
+        assertNull(undoManager.peekRedoBatch(vfsFile))
+    }
+
     private fun findFile(): VirtualFile? {
         return computeInEdt { VfsUtil.findFileByIoFile(tempFile, true) }
     }
@@ -247,7 +273,12 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
     }
 
     /** Simulates a command made by somebody other than Copilot: an action on save, or the user. */
-    private fun runCommand(vfsFile: VirtualFile, content: String, undoLabel: String) {
+    private fun runCommand(
+        vfsFile: VirtualFile,
+        content: String,
+        undoLabel: String,
+        confirmationPolicy: UndoConfirmationPolicy = UndoConfirmationPolicy.DO_NOT_REQUEST_CONFIRMATION,
+    ) {
         runInEdtAndWait {
             CommandProcessor.getInstance()
                 .executeCommand(
@@ -262,7 +293,7 @@ class CopilotUndoManagerTest : HeavyPlatformTestCase() {
                     },
                     undoLabel,
                     null,
-                    UndoConfirmationPolicy.DO_NOT_REQUEST_CONFIRMATION,
+                    confirmationPolicy,
                 )
         }
     }

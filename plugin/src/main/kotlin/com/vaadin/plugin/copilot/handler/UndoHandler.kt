@@ -57,15 +57,17 @@ open class UndoHandler(project: Project, data: Map<String, Any>) : AbstractHandl
                 getEditorWrapper(vfsFile).use { wrapper ->
                     val undoManager = UndoManager.getInstance(project)
                     val editor = wrapper.getFileEditor()
+                    if (!isAvailable(undoManager, editor, batch)) {
+                        LOG.info("$vfsFile is no longer in the IDE undo history")
+                        actionsUnavailable(vfsFile)
+                        return@use
+                    }
                     // No write action: undo takes its own and may show a dialog,
                     // which is not allowed inside one.
                     val commandCount = runManagerActions(undoManager, editor, batch)
                     if (commandCount > 0) {
                         commitAndFlush(vfsFile.findDocument())
                         actionsPerformed(vfsFile, commandCount)
-                    } else {
-                        LOG.info("$vfsFile is no longer in the IDE undo history")
-                        actionsUnavailable(vfsFile)
                     }
                 }
             }
@@ -79,17 +81,27 @@ open class UndoHandler(project: Project, data: Map<String, Any>) : AbstractHandl
         return getCopilotUndoManager().peekUndoBatch(vfsFile)
     }
 
+    /** Whether the IDE still holds the first command to revert for this [batch]. */
+    open fun isAvailable(undoManager: UndoManager, editor: FileEditor, batch: Batch): Boolean {
+        return undoManager.isUndoAvailable(editor) && undoManager.getNextUndoNanoTime(editor) >= batch.nanoTime
+    }
+
     /**
      * Reverts every command the IDE created at or after the Copilot write this [batch] stands for, and stops at the
      * first command that predates it. The platform timestamps every undoable command, so the follow-up actions
      * triggered by the write are covered no matter how long they took to arrive.
+     *
+     * Stops early when a command is not reverted, e.g. because the user declined the platform's confirmation dialog.
      */
     open fun runManagerActions(undoManager: UndoManager, editor: FileEditor, batch: Batch): Int {
         var commandCount = 0
-        while (commandCount < MAX_COMMANDS_PER_BATCH &&
-            undoManager.isUndoAvailable(editor) &&
-            undoManager.getNextUndoNanoTime(editor) >= batch.nanoTime) {
+        while (commandCount < MAX_COMMANDS_PER_BATCH && isAvailable(undoManager, editor, batch)) {
+            val nextNanoTime = undoManager.getNextUndoNanoTime(editor)
             undoManager.undo(editor)
+            if (undoManager.isUndoAvailable(editor) && undoManager.getNextUndoNanoTime(editor) == nextNanoTime) {
+                LOG.info("Undo of ${editor.file} was not performed")
+                break
+            }
             commandCount++
         }
         return commandCount
