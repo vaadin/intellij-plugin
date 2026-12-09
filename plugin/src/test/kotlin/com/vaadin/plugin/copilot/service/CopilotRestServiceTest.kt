@@ -1,5 +1,6 @@
 package com.vaadin.plugin.copilot.service
 
+import com.google.gson.JsonParser
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.HeavyPlatformTestCase
@@ -86,6 +87,38 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
         }
     }
 
+    fun testLinuxLocationOfWslApplicationMatchesThroughWslMapping() {
+        // The parent directory stands in for the UNC share of the distribution the project is
+        // located in
+        val wsl = WslPathMapping(basePath.parent.toString())
+        val linuxLocation = "/" + basePath.fileName
+
+        assertEquals(
+            CopilotRestService.LocationMatch(project, wsl),
+            CopilotRestService.findProjectForLocation(linuxLocation, listOf(project), listOf(wsl)))
+        assertNull(CopilotRestService.findProjectForLocation(linuxLocation, listOf(project), emptyList()))
+        assertEquals(
+            CopilotRestService.LocationMatch(project, null),
+            CopilotRestService.findProjectForLocation(basePath.toString(), listOf(project), listOf(wsl)))
+    }
+
+    fun testRequestOfWslApplicationIsServedWithLinuxPaths() {
+        val service = CopilotRestService { listOf(WslPathMapping(basePath.parent.toString())) }
+        val linuxLocation = "/" + basePath.fileName
+
+        val write = execute(linuxLocation, "write", """{"file":"$linuxLocation/view.css","content":"a {}"}""", service)
+        assertEquals(HttpResponseStatus.OK, write.status())
+        assertEquals("a {}", Files.readString(basePath.resolve("view.css")))
+
+        val moduleDir = Files.createDirectories(basePath.resolve("web-module"))
+        PsiTestUtil.addContentRoot(module, LocalFileSystem.getInstance().refreshAndFindFileByNioFile(moduleDir)!!)
+        val modulePaths = execute(linuxLocation, "getModulePaths", service = service)
+        val body = JsonParser.parseString(modulePaths.content().toString(StandardCharsets.UTF_8)).asJsonObject
+        val contentRoots =
+            body["project"].asJsonObject["modules"].asJsonArray.flatMap { it.asJsonObject["contentRoots"].asJsonArray }
+        assertEquals(listOf("$linuxLocation/web-module"), contentRoots.map { it.asString })
+    }
+
     private fun find(path: Path, vararg projects: Project = arrayOf(project)) =
         CopilotRestService.findProjectForPath(path.toRealPath(), projects.asList())
 
@@ -99,8 +132,15 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
             }
         } as Project
 
-    private fun execute(projectBasePath: String): HttpResponseStatus {
-        val json = """{"command":"heartbeat","projectBasePath":${quote(projectBasePath)},"data":{}}"""
+    private fun execute(projectBasePath: String): HttpResponseStatus = execute(projectBasePath, "heartbeat").status()
+
+    private fun execute(
+        projectBasePath: String,
+        command: String,
+        data: String = "{}",
+        service: CopilotRestService = CopilotRestService(),
+    ): FullHttpResponse {
+        val json = """{"command":"$command","projectBasePath":${quote(projectBasePath)},"data":$data}"""
         val request =
             DefaultFullHttpRequest(
                 HttpVersion.HTTP_1_1,
@@ -109,8 +149,8 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
                 Unpooled.copiedBuffer(json, StandardCharsets.UTF_8))
         val channel = EmbeddedChannel(ChannelInboundHandlerAdapter())
         try {
-            CopilotRestService().execute(QueryStringDecoder(request.uri()), request, channel.pipeline().firstContext())
-            return channel.readOutbound<FullHttpResponse>().status()
+            service.execute(QueryStringDecoder(request.uri()), request, channel.pipeline().firstContext())
+            return channel.readOutbound<FullHttpResponse>().copy()
         } finally {
             request.release()
             channel.finishAndReleaseAll()
