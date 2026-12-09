@@ -86,6 +86,21 @@ class CopilotRestServiceTest : HeavyPlatformTestCase() {
         }
     }
 
+    fun testLinuxLocationOfWslApplicationMatchesThroughWslMapping() {
+        // The parent directory stands in for the UNC share of the distribution the project is
+        // located in
+        val wsl = WslPathMapping(basePath.parent.toString())
+        val linuxLocation = "/" + basePath.fileName
+
+        assertEquals(
+            CopilotRestService.LocationMatch(project, wsl),
+            CopilotRestService.findProjectForLocation(linuxLocation, listOf(project), listOf(wsl)))
+        assertNull(CopilotRestService.findProjectForLocation(linuxLocation, listOf(project), emptyList()))
+        assertEquals(
+            CopilotRestService.LocationMatch(project, null),
+            CopilotRestService.findProjectForLocation(basePath.toString(), listOf(project), listOf(wsl)))
+    }
+
     private fun find(path: Path, vararg projects: Project = arrayOf(project)) =
         CopilotRestService.findProjectForPath(path.toRealPath(), projects.asList())
 

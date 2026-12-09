@@ -3,6 +3,10 @@ package com.vaadin.plugin.copilot.service
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
@@ -44,29 +48,34 @@ class CopilotRestService : RestService() {
             return null
         }
 
-        val projectBasePath = realPathOrNull(copilotRequest.projectBasePath)
-        val project =
-            projectBasePath?.let { findProjectForPath(it, ProjectManager.getInstance().openProjects.asList()) }
+        val openProjects = ProjectManager.getInstance().openProjects.asList()
+        val location = copilotRequest.projectBasePath
+        val locationKey = realPathOrNull(location)?.toString() ?: location
+        val match = findProjectForLocation(location, openProjects, WslPathMapping.forProjects(openProjects))
 
-        if (project == null) {
+        if (match == null) {
             // Not a plugin failure: the application is running from a directory that is not open in
             // this IDE. Copilot keeps sending requests, so warn once per location until it matches.
-            if (unmatchedLocations.add(projectBasePath?.toString() ?: copilotRequest.projectBasePath)) {
+            if (unmatchedLocations.add(locationKey)) {
                 LOG.warn(
-                    "Requested project location ${copilotRequest.projectBasePath} does not match any of opened projects: " +
-                        ProjectManager.getInstance().openProjects.mapNotNull { it.basePath }.joinToString { it })
+                    "Requested project location $location does not match any of opened projects: " +
+                        openProjects.mapNotNull { it.basePath }.joinToString { it })
             }
             sendStatus(HttpResponseStatus.BAD_REQUEST, false, context.channel())
             return null
         }
-        unmatchedLocations.remove(projectBasePath.toString())
+        unmatchedLocations.remove(locationKey)
 
-        val handlerResponse =
-            CopilotPluginUtil.createCommandHandler(copilotRequest.command, project, copilotRequest.data).run()
+        val wsl = match.wsl
+        val data = if (wsl == null) copilotRequest.data else toWindowsPaths(copilotRequest.data, wsl)
+        val handlerResponse = CopilotPluginUtil.createCommandHandler(copilotRequest.command, match.project, data).run()
         if (handlerResponse.data == null) {
             sendStatus(handlerResponse.status, HttpUtil.isKeepAlive(request), context.channel())
         } else {
-            val json = Gson().toJson(handlerResponse.data)
+            val gson = Gson()
+            val json =
+                if (wsl == null) gson.toJson(handlerResponse.data)
+                else gson.toJson(toLinuxPaths(gson.toJsonTree(handlerResponse.data), wsl))
             val buff: ByteBuf = Unpooled.copiedBuffer(json, Charset.forName("UTF-8"))
             sendResponse(request, context, response("application/json", buff))
         }
@@ -77,8 +86,66 @@ class CopilotRestService : RestService() {
         return method === HttpMethod.POST
     }
 
+    /** An opened project matching a requested location, and the WSL mapping it was found through, if any. */
+    internal data class LocationMatch(val project: Project, val wsl: WslPathMapping?)
+
     companion object {
         private val unmatchedLocations: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /**
+         * Finds the opened project that the requested [location] belongs to, see [findProjectForPath].
+         *
+         * An application running in WSL reports the Linux path of its location. When [location] matches no project as
+         * is, it is looked up through each of the [wslMappings] in turn.
+         *
+         * @param location the requested project location, as reported by the application
+         * @param projects the candidate projects
+         * @param wslMappings the WSL distributions the [projects] are located in
+         * @return the matching project and the mapping it was found through, or `null` if none matches
+         */
+        internal fun findProjectForLocation(
+            location: String,
+            projects: Iterable<Project>,
+            wslMappings: List<WslPathMapping>,
+        ): LocationMatch? {
+            realPathOrNull(location)
+                ?.let { findProjectForPath(it, projects) }
+                ?.let {
+                    return LocationMatch(it, null)
+                }
+            for (wsl in wslMappings) {
+                realPathOrNull(wsl.toWindowsPath(location))
+                    ?.let { findProjectForPath(it, projects) }
+                    ?.let {
+                        return LocationMatch(it, wsl)
+                    }
+            }
+            return null
+        }
+
+        /** Converts the Linux file paths in the request [data] of an application running in WSL to Windows paths. */
+        internal fun toWindowsPaths(data: Map<String, Any>, wsl: WslPathMapping): Map<String, Any> =
+            data.mapValues { (key, value) ->
+                when {
+                    key == "file" && value is String -> wsl.toWindowsPath(value) ?: value
+                    key == "files" && value is Collection<*> ->
+                        value.map { if (it is String) wsl.toWindowsPath(it) ?: it else it }
+                    else -> value
+                }
+            }
+
+        /** Converts the paths in a response to an application running in WSL to Linux paths. */
+        internal fun toLinuxPaths(json: JsonElement, wsl: WslPathMapping): JsonElement =
+            when {
+                json.isJsonObject ->
+                    JsonObject().apply {
+                        json.asJsonObject.entrySet().forEach { (k, v) -> add(k, toLinuxPaths(v, wsl)) }
+                    }
+                json.isJsonArray -> JsonArray().apply { json.asJsonArray.forEach { add(toLinuxPaths(it, wsl)) } }
+                json.isJsonPrimitive && json.asJsonPrimitive.isString ->
+                    wsl.toLinuxPath(json.asString)?.let { JsonPrimitive(it) } ?: json
+                else -> json
+            }
 
         /**
          * Finds the opened project that [requestedPath] belongs to.
