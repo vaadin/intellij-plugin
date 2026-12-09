@@ -3,10 +3,6 @@ package com.vaadin.plugin.copilot.service
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.google.gson.Gson
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
@@ -27,7 +23,10 @@ import java.util.concurrent.ConcurrentHashMap
 import org.jetbrains.ide.RestService
 import org.jetbrains.io.response
 
-class CopilotRestService : RestService() {
+class CopilotRestService internal constructor(private val wslMappings: (List<Project>) -> List<WslPathMapping>) :
+    RestService() {
+
+    constructor() : this(WslPathMapping::forProjects)
 
     private val LOG: Logger = Logger.getInstance(CopilotRestService::class.java)
 
@@ -51,7 +50,7 @@ class CopilotRestService : RestService() {
         val openProjects = ProjectManager.getInstance().openProjects.asList()
         val location = copilotRequest.projectBasePath
         val locationKey = realPathOrNull(location)?.toString() ?: location
-        val match = findProjectForLocation(location, openProjects, WslPathMapping.forProjects(openProjects))
+        val match = findProjectForLocation(location, openProjects, wslMappings(openProjects))
 
         if (match == null) {
             // Not a plugin failure: the application is running from a directory that is not open in
@@ -75,7 +74,7 @@ class CopilotRestService : RestService() {
             val gson = Gson()
             val json =
                 if (wsl == null) gson.toJson(handlerResponse.data)
-                else gson.toJson(toLinuxPaths(gson.toJsonTree(handlerResponse.data), wsl))
+                else gson.toJson(wsl.toLinuxPaths(gson.toJsonTree(handlerResponse.data)))
             val buff: ByteBuf = Unpooled.copiedBuffer(json, Charset.forName("UTF-8"))
             sendResponse(request, context, response("application/json", buff))
         }
@@ -132,19 +131,6 @@ class CopilotRestService : RestService() {
                         value.map { if (it is String) wsl.toWindowsPath(it) ?: it else it }
                     else -> value
                 }
-            }
-
-        /** Converts the paths in a response to an application running in WSL to Linux paths. */
-        internal fun toLinuxPaths(json: JsonElement, wsl: WslPathMapping): JsonElement =
-            when {
-                json.isJsonObject ->
-                    JsonObject().apply {
-                        json.asJsonObject.entrySet().forEach { (k, v) -> add(k, toLinuxPaths(v, wsl)) }
-                    }
-                json.isJsonArray -> JsonArray().apply { json.asJsonArray.forEach { add(toLinuxPaths(it, wsl)) } }
-                json.isJsonPrimitive && json.asJsonPrimitive.isString ->
-                    wsl.toLinuxPath(json.asString)?.let { JsonPrimitive(it) } ?: json
-                else -> json
             }
 
         /**

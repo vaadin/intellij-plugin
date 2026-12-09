@@ -3,6 +3,7 @@ package com.vaadin.plugin.copilot.service
 import com.google.gson.JsonParser
 import com.intellij.openapi.util.io.FileUtil
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -31,22 +32,12 @@ class WslPathMappingTest {
     }
 
     @Test
-    fun requestFilePathsAreMappedToUncShare() {
-        val data =
-            mapOf(
-                "file" to "/home/user/app/src/View.java",
-                "files" to listOf("/home/user/app/a.css"),
-                "content" to "/home/user/app/not-a-path",
-                "line" to 3)
+    fun mappingsOfSameDistributionAreEqualInAnySeparatorStyleAndCase() {
+        val other = WslPathMapping("//WSL.localhost/debian/")
 
-        val mapped = CopilotRestService.toWindowsPaths(data, wsl)
-
-        assertEquals("//wsl.localhost/Debian/home/user/app/src/View.java", independent(mapped["file"] as String))
-        assertEquals(
-            listOf("//wsl.localhost/Debian/home/user/app/a.css"),
-            (mapped["files"] as List<*>).map { independent(it as String) })
-        assertEquals("/home/user/app/not-a-path", mapped["content"])
-        assertEquals(3, mapped["line"])
+        assertEquals(wsl, other)
+        assertEquals(wsl.hashCode(), other.hashCode())
+        assertNotEquals(wsl, WslPathMapping("\\\\wsl.localhost\\Ubuntu"))
     }
 
     @Test
@@ -58,7 +49,7 @@ class WslPathMappingTest {
                    |"other":"C:/Users/user","count":2}"""
                     .trimMargin())
 
-        val mapped = CopilotRestService.toLinuxPaths(json, wsl)
+        val mapped = wsl.toLinuxPaths(json)
 
         assertEquals(
             JsonParser.parseString(

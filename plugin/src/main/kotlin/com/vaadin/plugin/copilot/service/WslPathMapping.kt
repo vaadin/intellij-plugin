@@ -1,5 +1,9 @@
 package com.vaadin.plugin.copilot.service
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 import com.intellij.execution.wsl.WslPath
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
@@ -42,6 +46,22 @@ internal class WslPathMapping(windowsRoot: String) {
             else -> null
         }
     }
+
+    /**
+     * Returns a copy of [json] with every string that is a path in this distribution replaced by its Linux path.
+     *
+     * @param json a response to an application running in this distribution
+     * @return the response with Linux paths
+     */
+    fun toLinuxPaths(json: JsonElement): JsonElement =
+        when {
+            json.isJsonObject ->
+                JsonObject().apply { json.asJsonObject.entrySet().forEach { (k, v) -> add(k, toLinuxPaths(v)) } }
+            json.isJsonArray -> JsonArray().apply { json.asJsonArray.forEach { add(toLinuxPaths(it)) } }
+            json.isJsonPrimitive && json.asJsonPrimitive.isString ->
+                toLinuxPath(json.asString)?.let { JsonPrimitive(it) } ?: json
+            else -> json
+        }
 
     override fun equals(other: Any?): Boolean = other is WslPathMapping && root.equals(other.root, ignoreCase = true)
 
